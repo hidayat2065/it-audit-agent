@@ -16,24 +16,28 @@ $ConfigFile   = "$BaseDir\config.json"
 $LocalVerFile = "$BaseDir\version.txt"
 $RepoUrl      = "https://raw.githubusercontent.com/hidayat2065/it-audit-agent/main"
 
-# --- 0. AUTO-SYNC CODE DARI GITHUB ---
+# --- 0. AUTO-SYNC SEMUA FILE DARI GITHUB ---
 if (-not $SkipSync) {
     $LocalVer = if (Test-Path $LocalVerFile) { (Get-Content $LocalVerFile -Raw).Trim() } else { "0.0" }
     $CacheBuster = Get-Date -Format "yyyyMMddHHmmss"
     try {
         $RemoteVer = (Invoke-RestMethod -Uri "$RepoUrl/version.txt?t=$CacheBuster" -TimeoutSec 10).Trim()
         if ($RemoteVer -match '^\d+(\.\d+)+$' -and $RemoteVer -ne $LocalVer) {
-            $FilesToUpdate = @("Audit-Silent.ps1", "Bot-Listener.ps1", "Updater-Silent.ps1")
+            $Headers  = @{ "User-Agent" = "IT-Audit-Agent" }
+            $RepoTree = Invoke-RestMethod -Uri "https://api.github.com/repos/hidayat2065/it-audit-agent/contents?ref=main&t=$CacheBuster" -Headers $Headers -TimeoutSec 15
             $AuditUpdated = $false
 
-            foreach ($file in $FilesToUpdate) {
-                $TmpFile  = "$BaseDir\$file.tmp"
-                $DestFile = "$BaseDir\$file"
-                & curl.exe -s -f -L "$RepoUrl/$file?t=$CacheBuster" -o $TmpFile
+            foreach ($item in $RepoTree) {
+                if ($item.type -ne "file") { continue }
+                if ($item.name -in @("README.md", "version.txt", "config.json")) { continue }
 
-                if ((Test-Path $TmpFile) -and ((Get-Item $TmpFile).Length -gt 300)) {
+                $TmpFile  = "$BaseDir\$($item.name).tmp"
+                $DestFile = "$BaseDir\$($item.name)"
+                & curl.exe -s -f -L "$($item.download_url)?t=$CacheBuster" -o $TmpFile
+
+                if ((Test-Path $TmpFile) -and ((Get-Item $TmpFile).Length -gt 50)) {
                     Move-Item -Path $TmpFile -Destination $DestFile -Force
-                    if ($file -eq "Audit-Silent.ps1") { $AuditUpdated = $true }
+                    if ($item.name -eq "Audit-Silent.ps1") { $AuditUpdated = $true }
                 } else {
                     if (Test-Path $TmpFile) { Remove-Item $TmpFile -Force }
                 }
@@ -41,7 +45,6 @@ if (-not $SkipSync) {
 
             $RemoteVer | Out-File -FilePath $LocalVerFile -Encoding ASCII -Force
 
-            # Jika Audit-Silent.ps1 baru diperbarui, jalankan langsung versi terbarunya
             if ($AuditUpdated) {
                 & powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$BaseDir\Audit-Silent.ps1" -SkipSync
                 exit
