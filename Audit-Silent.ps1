@@ -1,10 +1,11 @@
 <#
 .SYNOPSIS
-    Silent Background IT Audit Agent v5.2 (Full Verified + Anti-Cache Auto-Sync + HTML Telegram)
+    Silent Background IT Audit Agent v5.5 (High Accuracy + Manual Temp/Cache Clean + Base64 GitHub Sync)
 #>
 
 param(
-    [switch]$SkipSync
+    [switch]$SkipSync,
+    [switch]$ForceClean
 )
 
 $ErrorActionPreference = "SilentlyContinue"
@@ -14,22 +15,22 @@ $BaseDir      = "C:\ProgramData\IT_Audit_Agent"
 $ToolsDir     = "$BaseDir\Tools"
 $ConfigFile   = "$BaseDir\config.json"
 $LocalVerFile = "$BaseDir\version.txt"
-$RepoOwner    = "hidayat2065"
-$RepoName     = "it-audit-agent"
-$Branch       = "main"
-$RawBaseUrl   = "https://raw.githubusercontent.com/$RepoOwner/$RepoName/$Branch"
-$ApiUrl       = "https://api.github.com/repos/$RepoOwner/$RepoName/contents?ref=$Branch"
+$ApiUrl       = "https://api.github.com/repos/hidayat2065/it-audit-agent/contents?ref=main"
+$Headers      = @{ "User-Agent" = "IT-Audit-Agent"; "Cache-Control" = "no-cache, no-store"; "Pragma" = "no-cache" }
 
-# --- 0. AUTO-SYNC SEMUA FILE DARI GITHUB (ANTI-CACHE) ---
+attrib -h -s "$BaseDir" 2>$null
+
+# --- 0. AUTO-SYNC SEMUA FILE DARI GITHUB (BASE64 API) ---
 if (-not $SkipSync) {
     $LocalVer    = if (Test-Path $LocalVerFile) { (Get-Content $LocalVerFile -Raw).Trim() } else { "0.0" }
     $CacheBuster = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-    $NoCacheHdr  = @{ "User-Agent" = "IT-Audit-Agent"; "Cache-Control" = "no-cache, no-store"; "Pragma" = "no-cache" }
 
     try {
-        $RemoteVer = (Invoke-RestMethod -Uri "$RawBaseUrl/version.txt?t=$CacheBuster" -Headers $NoCacheHdr -TimeoutSec 10).Trim()
+        $VerMeta   = Invoke-RestMethod -Uri "https://api.github.com/repos/hidayat2065/it-audit-agent/contents/version.txt?ref=main&t=$CacheBuster" -Headers $Headers -TimeoutSec 15
+        $RemoteVer = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String(($VerMeta.content -replace '\s',''))).Trim()
+
         if ($RemoteVer -match '^\d+(\.\d+)+$' -and $RemoteVer -ne $LocalVer) {
-            $RepoTree     = Invoke-RestMethod -Uri "$ApiUrl&t=$CacheBuster" -Headers $NoCacheHdr -TimeoutSec 15
+            $RepoTree     = Invoke-RestMethod -Uri "$ApiUrl&t=$CacheBuster" -Headers $Headers -TimeoutSec 15
             $AuditUpdated = $false
             $AllSuccess   = $true
 
@@ -37,25 +38,28 @@ if (-not $SkipSync) {
                 if ($item.type -ne "file") { continue }
                 if ($item.name -in @("README.md", "version.txt", "config.json")) { continue }
 
-                $TmpFile  = "$BaseDir\$($item.name).tmp"
-                $DestFile = "$BaseDir\$($item.name)"
-                & curl.exe -s -f -L -H "Cache-Control: no-cache" "$($item.download_url)?t=$CacheBuster" -o $TmpFile
-
-                if ((Test-Path $TmpFile) -and ((Get-Item $TmpFile).Length -gt 50)) {
-                    Move-Item -Path $TmpFile -Destination $DestFile -Force
-                    if ($item.name -eq "Audit-Silent.ps1") { $AuditUpdated = $true }
-                } else {
-                    if (Test-Path $TmpFile) { Remove-Item $TmpFile -Force }
+                try {
+                    $fileData = Invoke-RestMethod -Uri "$($item.url)&t=$CacheBuster" -Headers $Headers -TimeoutSec 15
+                    $rawText  = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String(($fileData.content -replace '\s','')))
+                    if ($rawText.Length -gt 20) {
+                        [System.IO.File]::WriteAllText("$BaseDir\$($item.name)", $rawText, [System.Text.UTF8Encoding]::new($false))
+                        if ($item.name -eq "Audit-Silent.ps1") { $AuditUpdated = $true }
+                    } else {
+                        $AllSuccess = $false
+                    }
+                } catch {
                     $AllSuccess = $false
                 }
             }
 
             if ($AllSuccess) {
-                $RemoteVer | Out-File -FilePath $LocalVerFile -Encoding ASCII -Force
+                [System.IO.File]::WriteAllText($LocalVerFile, $RemoteVer, [System.Text.UTF8Encoding]::new($false))
             }
 
             if ($AuditUpdated) {
-                & powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$BaseDir\Audit-Silent.ps1" -SkipSync
+                $argList = @("-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", "$BaseDir\Audit-Silent.ps1", "-SkipSync")
+                if ($ForceClean) { $argList += "-ForceClean" }
+                & powershell.exe @argList
                 exit
             }
         }
@@ -72,8 +76,59 @@ $BotToken = $Config.TelegramBotToken
 $ChatID   = "$($Config.TelegramChatID)"
 
 $SafeUserName = $NamaUser -replace '[^a-zA-Z0-9_-]', '_'
-$Hostname = $env:COMPUTERNAME
-$AgentVer = if (Test-Path $LocalVerFile) { (Get-Content $LocalVerFile -Raw).Trim() } else { "5.2" }
+$Hostname     = $env:COMPUTERNAME
+$AgentVer     = if (Test-Path $LocalVerFile) { (Get-Content $LocalVerFile -Raw).Trim() } else { "5.5" }
+
+# --- FUNGSI SAFE TEMP & CACHE CLEAN (HANYA JALAN SAAT PERINTAH /clean) ---
+function Invoke-SafeTempCacheClean {
+    $BeforeFree = (Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'").FreeSpace
+    $CutoffTime = (Get-Date).AddHours(-24)
+
+    $TempTargets = @(
+        "C:\Windows\Temp\*",
+        "C:\ProgramData\Microsoft\Windows\WER\ReportQueue\*",
+        "C:\ProgramData\Microsoft\Windows\WER\ReportArchive\*",
+        "C:\Windows\Minidump\*"
+    )
+    Get-ChildItem "C:\Users" -Directory | Where-Object { $_.Name -notin @("Public", "Default", "Default User", "All Users") } | ForEach-Object {
+        $TempTargets += "$($_.FullName)\AppData\Local\Temp\*"
+    }
+
+    foreach ($pattern in $TempTargets) {
+        Get-ChildItem -Path $pattern -Force -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt $CutoffTime } | ForEach-Object {
+            Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    # Bersihkan Cache Installer Windows Update yang sudah selesai
+    $WuDownload = "C:\Windows\SoftwareDistribution\Download"
+    if (Test-Path $WuDownload) {
+        $wuSize = (Get-ChildItem $WuDownload -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+        if ($wuSize -gt 500MB) {
+            Stop-Service -Name wuauserv -Force -ErrorAction SilentlyContinue
+            Get-ChildItem -Path "$WuDownload\*" -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            Start-Service -Name wuauserv -ErrorAction SilentlyContinue
+        }
+    }
+
+    $AfterFree  = (Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'").FreeSpace
+    $FreedBytes = [math]::Max(0, ($AfterFree - $BeforeFree))
+    return [math]::Round($FreedBytes / 1MB, 0)
+}
+
+$CleanedMB = 0
+$CleanNote = ""
+
+if ($ForceClean) {
+    $CleanedMB = Invoke-SafeTempCacheClean
+    if ($CleanedMB -ge 1024) {
+        $CleanNote = "Temp/Cache Clean: Bebas +$([math]::Round($CleanedMB / 1024, 2)) GB"
+    } elseif ($CleanedMB -gt 0) {
+        $CleanNote = "Temp/Cache Clean: Bebas +$CleanedMB MB"
+    } else {
+        $CleanNote = "Temp/Cache Clean: Sudah Bersih (0 MB)"
+    }
+}
 
 # --- DETEKSI SID USER YANG SEDANG LOGIN ---
 $ActiveUserSID = $null
@@ -169,7 +224,7 @@ if ($DiskSentinelList.Count -eq 0) {
 }
 $StorageSummary = $DiskSentinelList -join " ; "
 
-# --- 2. SUHU CPU / MOTHERBOARD / DISK FALLBACK (ANTI N/A) ---
+# --- 2. SUHU CPU / MOTHERBOARD / DISK FALLBACK ---
 $LhmDll = "$ToolsDir\LibreHardwareMonitor\LibreHardwareMonitorLib.dll"
 $CpuTempText = "N/A"; $MaxCpuTemp = 0
 if (Test-Path $LhmDll) {
@@ -219,26 +274,37 @@ if ($CpuTempText -eq "N/A") {
     }
 }
 
-# --- 3. HARDWARE, RAM, PARTISI, BATERAI, & RIWAYAT HIDUP/MATI ---
-$cs = Get-CimInstance Win32_ComputerSystem
+# --- 3. HARDWARE, RAM, PARTISI, BATERAI, & AKURASI RIWAYAT HIDUP/MATI (FAST STARTUP AWARE) ---
+$cs   = Get-CimInstance Win32_ComputerSystem
 $bios = Get-CimInstance Win32_BIOS
-$os = Get-CimInstance Win32_OperatingSystem
-$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
-$gpu = (Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join " + "
+$os   = Get-CimInstance Win32_OperatingSystem
+$cpu  = Get-CimInstance Win32_Processor | Select-Object -First 1
+$gpu  = (Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join " + "
 
-$BrandModel = "$($cs.Manufacturer) $($cs.Model)"
+$BrandModel   = "$($cs.Manufacturer) $($cs.Model)"
 $SerialNumber = $bios.SerialNumber
-$Uptime = (Get-Date) - $os.LastBootUpTime
-$LastBootStr = $os.LastBootUpTime.ToString("dd/MM HH:mm")
-$LastOffEvent = Get-WinEvent -FilterHashtable @{LogName='System'; Id=@(6006, 1074, 42)} -MaxEvents 1
-$LastOffStr = if ($LastOffEvent) { $LastOffEvent.TimeCreated.ToString("dd/MM HH:mm") } else { "N/A" }
 
-$RamSticks = Get-CimInstance Win32_PhysicalMemory
-$TotalRAM_GB = [math]::Round(($RamSticks | Measure-Object -Property Capacity -Sum).Sum / 1GB, 0)
+$ColdBootTime = $os.LastBootUpTime
+$WakeEvent    = Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Power-Troubleshooter'; Id=1} -MaxEvents 1
+$ActiveStart  = $ColdBootTime
+if ($WakeEvent -and $WakeEvent.TimeCreated -gt $ColdBootTime) {
+    $ActiveStart = $WakeEvent.TimeCreated
+}
+$ActiveSpan   = (Get-Date) - $ActiveStart
+$LastBootStr  = $ActiveStart.ToString("dd/MM HH:mm")
+
+$LastOffEvent = Get-WinEvent -FilterHashtable @{LogName='System'; Id=@(6006, 1074, 42)} -MaxEvents 1
+$LastOffStr   = if ($LastOffEvent) { $LastOffEvent.TimeCreated.ToString("dd/MM HH:mm") } else { "N/A" }
+
+$FullShutdownEvent = Get-WinEvent -FilterHashtable @{LogName='System'; Id=@(6006, 1074)} -MaxEvents 1
+$DaysSinceFullRestart = if ($FullShutdownEvent) { [math]::Floor(((Get-Date) - $FullShutdownEvent.TimeCreated).TotalDays) } else { [math]::Floor(((Get-Date) - $ColdBootTime).TotalDays) }
+
+$RamSticks     = Get-CimInstance Win32_PhysicalMemory
+$TotalRAM_GB   = [math]::Round(($RamSticks | Measure-Object -Property Capacity -Sum).Sum / 1GB, 0)
 if ($TotalRAM_GB -eq 0) { $TotalRAM_GB = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1) }
 $RamSlotDetail = ($RamSticks | ForEach-Object { "$([math]::Round($_.Capacity/1GB,0))GB ($($_.Speed)MHz)" }) -join " + "
-$FreeRAM_GB = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
-$UsableRAM_GB = [math]::Round($cs.TotalPhysicalMemory / 1GB, 2)
+$FreeRAM_GB    = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
+$UsableRAM_GB  = [math]::Round($cs.TotalPhysicalMemory / 1GB, 2)
 $RAM_Usage_Pct = [math]::Round((($UsableRAM_GB - $FreeRAM_GB) / $UsableRAM_GB) * 100, 1)
 
 $AllDrives = Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3"
@@ -258,8 +324,8 @@ $Battery = Get-CimInstance Win32_Battery
 $BatHealthPct = "PC Desktop"; $DesignCap = 0; $FullCap = 0; $CycleCount = "-"
 if ($Battery) {
     $BatStatic = Get-CimInstance -Namespace "root\wmi" -ClassName "BatteryStaticData" | Select-Object -First 1
-    $BatFull = Get-CimInstance -Namespace "root\wmi" -ClassName "BatteryFullChargedCapacity" | Select-Object -First 1
-    $BatCycle = Get-CimInstance -Namespace "root\wmi" -ClassName "BatteryCycleCount" | Select-Object -First 1
+    $BatFull   = Get-CimInstance -Namespace "root\wmi" -ClassName "BatteryFullChargedCapacity" | Select-Object -First 1
+    $BatCycle  = Get-CimInstance -Namespace "root\wmi" -ClassName "BatteryCycleCount" | Select-Object -First 1
     if ($BatStatic.DesignedCapacity -gt 0 -and $BatFull.FullChargedCapacity -gt 0) {
         $DesignCap = [int]$BatStatic.DesignedCapacity; $FullCap = [int]$BatFull.FullChargedCapacity
         if ($BatCycle.CycleCount -gt 0) { $CycleCount = $BatCycle.CycleCount }
@@ -285,7 +351,7 @@ if ($Battery) {
     $BatteryStatus = "Tidak Ada Baterai (PC Desktop)"
 }
 
-# --- 4. AKUN WINDOWS, VERSI OFFICE, JARINGAN, KEAMANAN & UPDATE ---
+# --- 4. AKUN WINDOWS, VERSI OFFICE (RAPI), JARINGAN, KEAMANAN & UPDATE ---
 $MsAccounts = @()
 $IdRegPath = "$UserRegRoot\Software\Microsoft\IdentityCRL\UserExtendedProperties"
 if (Test-Path $IdRegPath) {
@@ -302,7 +368,24 @@ $OfficeVersionList = @()
 $C2RConfigPath = "HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration"
 if (Test-Path $C2RConfigPath) {
     $c2r = Get-ItemProperty -Path $C2RConfigPath
-    if ($c2r.ProductReleaseIds) { $OfficeVersionList += "$($c2r.ProductReleaseIds) ($($c2r.Platform)) v$($c2r.VersionToReport)".Trim() }
+    if ($c2r.ProductReleaseIds) {
+        $rawId = "$($c2r.ProductReleaseIds)"
+        $friendlyOffice = switch -Regex ($rawId) {
+            "O365|365"          { "Office 365" }
+            "HomeStudent2024"   { "Office H&S 2024" }
+            "HomeBusiness2024"  { "Office H&B 2024" }
+            "ProPlus2024"       { "Office ProPlus 2024" }
+            "HomeStudent2021"   { "Office H&S 2021" }
+            "HomeBusiness2021"  { "Office H&B 2021" }
+            "ProPlus2021"       { "Office ProPlus 2021" }
+            "HomeStudent2019"   { "Office H&S 2019" }
+            "HomeBusiness2019"  { "Office H&B 2019" }
+            "ProPlus2019"       { "Office ProPlus 2019" }
+            "2016"              { "Office 2016" }
+            default             { "Office ($rawId)" }
+        }
+        $OfficeVersionList += "$friendlyOffice ($($c2r.Platform))"
+    }
 }
 if ($OfficeVersionList.Count -eq 0) {
     $InstalledOffices = Get-ItemProperty @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*") |
@@ -313,8 +396,8 @@ if ($OfficeVersionList.Count -eq 0) {
 $VersiOfficeInfo = if ($OfficeVersionList.Count -gt 0) { ($OfficeVersionList | Select-Object -Unique) -join " | " } else { "Tidak Terdeteksi" }
 
 $NetAdapter = Get-NetAdapter | Where-Object { $_.Status -eq "Up" -and $_.InterfaceDescription -notmatch "Virtual|Loopback|Bluetooth|Tailscale" } | Select-Object -First 1
-$IPAddress = (Get-NetIPAddress -InterfaceIndex $NetAdapter.ifIndex -AddressFamily IPv4).IPAddress
-$NetInfo = if ($NetAdapter) { "$($NetAdapter.Name) ($($NetAdapter.LinkSpeed)) - IP: $IPAddress" } else { "Offline" }
+$IPAddress  = (Get-NetIPAddress -InterfaceIndex $NetAdapter.ifIndex -AddressFamily IPv4).IPAddress
+$NetInfo    = if ($NetAdapter) { "$($NetAdapter.Name) ($($NetAdapter.LinkSpeed)) - IP: $IPAddress" } else { "Offline" }
 
 $Tpm = Get-Tpm; $TpmStatus = if ($Tpm.TpmPresent -and $Tpm.TpmReady) { "Aktif" } else { "Off" }
 $BitLocker = Get-BitLockerVolume -MountPoint "C:"; $BitLockerStatus = if ($BitLocker -and $BitLocker.ProtectionStatus -eq "On") { "On" } else { "Off" }
@@ -324,18 +407,18 @@ $LicenseStatus = if ($WinLicense.LicenseStatus -eq 1) { "Aktif" } else { "Belum 
 
 $LastHotfix = Get-HotFix | Where-Object { $_.InstalledOn } | Sort-Object InstalledOn -Descending | Select-Object -First 1
 $DaysSinceUpdate = 999
-$LastUpdateStr = "Tidak Terdeteksi"
+$LastUpdateStr   = "Tidak Terdeteksi"
 if ($LastHotfix) {
     $DaysSinceUpdate = [math]::Floor(((Get-Date) - $LastHotfix.InstalledOn).TotalDays)
-    $LastUpdateStr = "$($LastHotfix.InstalledOn.ToString('dd/MM/yyyy')) ($DaysSinceUpdate hari lalu)"
+    $LastUpdateStr   = "$($LastHotfix.InstalledOn.ToString('dd/MM/yyyy')) ($DaysSinceUpdate hari lalu)"
 }
 
-$BootEvent = Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Diagnostics-Performance/Operational'; ID=100} -MaxEvents 1
+$BootEvent   = Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Diagnostics-Performance/Operational'; ID=100} -MaxEvents 1
 $BootTimeSec = 0; $BootInfo = "N/A"
 if ($BootEvent) {
     [xml]$BootXml = $BootEvent.ToXml()
-    $BootTimeMs = ($BootXml.Event.EventData.Data | Where-Object {$_.Name -eq 'BootTime'}).'#text'
-    $BootTimeSec = [math]::Round($BootTimeMs / 1000, 1); $BootInfo = "$BootTimeSec detik"
+    $BootTimeMs   = ($BootXml.Event.EventData.Data | Where-Object {$_.Name -eq 'BootTime'}).'#text'
+    $BootTimeSec  = [math]::Round($BootTimeMs / 1000, 1); $BootInfo = "$BootTimeSec detik"
 }
 
 $EnabledStartupList = @()
@@ -365,18 +448,27 @@ $EnabledStartupCount = $EnabledStartupList.Count
 $EnabledStartupNames = if ($EnabledStartupCount -gt 0) { $EnabledStartupList -join ", " } else { "Tidak ada" }
 $TopRamApps = (Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 5 | ForEach-Object { "$($_.ProcessName) ($([math]::Round($_.WorkingSet64/1MB,0))MB)" }) -join ", "
 
-# --- 5. LOG ERROR 14 HARI TERAKHIR (BERSIH & RINGKAS) ---
-$StartDate = (Get-Date).AddDays(-14)
+# --- 5. LOG ERROR 14 HARI TERAKHIR (DIKELOMPOKKAN BIAR AKURAT) ---
+$StartDate      = (Get-Date).AddDays(-14)
 $CriticalEvents = @()
+
 $SysCrashes = Get-WinEvent -FilterHashtable @{LogName='System'; Id=@(41, 1001); StartTime=$StartDate}
 $CrashCount = ($SysCrashes | Measure-Object).Count
 if ($CrashCount -gt 0) { $CriticalEvents += "BSOD/Mati Mendadak: $($CrashCount)x" }
 
-$DiskErrors = Get-WinEvent -FilterHashtable @{LogName='System'; Id=@(7, 11, 51, 153); StartTime=$StartDate}
-$DiskErrCount = ($DiskErrors | Measure-Object).Count
-if ($DiskErrCount -gt 0) { $CriticalEvents += "Disk Error: $($DiskErrCount)x" }
+$DiskErrors     = Get-WinEvent -FilterHashtable @{LogName='System'; Id=@(7, 11, 51, 153); StartTime=$StartDate}
+$HardDiskErrors = ($DiskErrors | Where-Object { $_.Id -in @(7, 11, 51) } | Measure-Object).Count
+$IoRetryCount   = ($DiskErrors | Where-Object { $_.Id -eq 153 } | Measure-Object).Count
 
-$AppErrors = Get-WinEvent -FilterHashtable @{LogName='Application'; Id=@(1000, 1002); StartTime=$StartDate}
+if ($HardDiskErrors -gt 0 -and $IoRetryCount -gt 0) {
+    $CriticalEvents += "Disk Error: $($HardDiskErrors)x (IO Retry: $($IoRetryCount)x)"
+} elseif ($HardDiskErrors -gt 0) {
+    $CriticalEvents += "Disk Error: $($HardDiskErrors)x"
+} elseif ($IoRetryCount -gt 0) {
+    $CriticalEvents += "Disk IO Retry: $($IoRetryCount)x"
+}
+
+$AppErrors   = Get-WinEvent -FilterHashtable @{LogName='Application'; Id=@(1000, 1002); StartTime=$StartDate}
 $AppErrCount = ($AppErrors | Measure-Object).Count
 if ($AppErrCount -gt 0) {
     $TopCrashedApp = $AppErrors | ForEach-Object {
@@ -392,7 +484,7 @@ if ($AppErrCount -gt 0) {
 }
 $LogErrorSummary = if ($CriticalEvents.Count -gt 0) { $CriticalEvents -join " | " } else { "Aman (0 Critical Error)" }
 
-# --- 6. ANALISIS REKOMENDASI OTOMATIS ---
+# --- 6. ANALISIS REKOMENDASI OTOMATIS (BITLOCKER HANYA INFO ON/OFF) ---
 $Catatan = @()
 if ($TotalRAM_GB -lt 8) { $Catatan += "RAM < 8GB (Wajib Upgrade)" }
 elseif ($TotalRAM_GB -lt 16 -and ($Divisi -eq "Keuangan" -or $Divisi -eq "Media")) { $Catatan += "RAM $($TotalRAM_GB)GB kurang ideal untuk $Divisi" }
@@ -408,15 +500,15 @@ if ($BatHealthPct -is [double]) {
 }
 if ($os.Caption -notmatch "Windows 11") { $Catatan += "Belum Windows 11" }
 if ($LicenseStatus -ne "Aktif") { $Catatan += "Lisensi Windows belum aktif" }
-if ($BitLockerStatus -ne "On") { $Catatan += "BitLocker Drive C belum aktif" }
 if ($DaysSinceUpdate -gt 90) { $Catatan += "Windows lama tidak update ($DaysSinceUpdate hari)" }
-if ($Uptime.Days -ge 7) { $Catatan += "Belum restart selama $($Uptime.Days) hari" }
+if ($DaysSinceFullRestart -ge 7) { $Catatan += "Belum full restart selama $DaysSinceFullRestart hari" }
 if ($EnabledStartupCount -gt 8) { $Catatan += "Startup aktif banyak ($EnabledStartupCount app)" }
 if ($CrashCount -ge 2) { $Catatan += "Sering BSOD/Mati mendadak ($($CrashCount)x)" }
-if ($DiskErrCount -ge 10) { $Catatan += "Disk Controller Error ($($DiskErrCount)x - Cek Kabel/SSD)" }
+if ($HardDiskErrors -ge 5) { $Catatan += "Disk Controller/Bad Block Error ($($HardDiskErrors)x - Cek Kabel/SSD)" }
+elseif ($IoRetryCount -ge 50) { $Catatan += "Disk IO Retry Tinggi ($($IoRetryCount)x - Cek Driver Storage/SSD)" }
 
 $StatusKelayakan = if ($Catatan.Count -eq 0) { "LAYAK PAKAI (OPTIMAL)" } else { "PERLU TINDAKAN / UPGRADE" }
-$Rekomendasi = if ($Catatan.Count -eq 0) { "Semua indikator prima." } else { $Catatan -join " ; " }
+$Rekomendasi     = if ($Catatan.Count -eq 0) { "Semua indikator prima." } else { $Catatan -join " ; " }
 
 # --- 7. SIMPAN FILE LOKAL & KIRIM KE TELEGRAM BOT ---
 $ReportObject = [PSCustomObject]@{
@@ -438,10 +530,11 @@ $ReportObject = [PSCustomObject]@{
     RAM_Detail       = "$TotalRAM_GB GB [$RamSlotDetail] (Terpakai: $RAM_Usage_Pct%)"
     Storage_Sentinel = $StorageSummary
     Partisi_Disk     = $AllDrivesSummary
+    Clean_Result     = if ($CleanNote) { $CleanNote } else { "Tidak Dijalankan" }
     Baterai          = $BatteryStatus
     Jaringan         = $NetInfo
     Keamanan         = "TPM: $TpmStatus | BitLocker C: $BitLockerStatus | AV: $AVStatus"
-    Riwayat_Hidup    = "Menyala Sejak: $LastBootStr ($($Uptime.Days)h $($Uptime.Hours)j) | Mati Sblmnya: $LastOffStr | Booting: $BootInfo | Startup: $EnabledStartupCount app"
+    Riwayat_Hidup    = "Aktif Sejak: $LastBootStr ($($ActiveSpan.Days)h $($ActiveSpan.Hours)j) | Mati Sblmnya: $LastOffStr | Full Restart: $DaysSinceFullRestart hari lalu | Booting: $BootInfo | Startup: $EnabledStartupCount app"
     Log_Error_14Hari = $LogErrorSummary
     Top_5_RAM_App    = $TopRamApps
     Status_Kelayakan = $StatusKelayakan
@@ -458,22 +551,22 @@ $ReportObject | Format-List | Out-File -FilePath $ReportTxtPath -Encoding UTF8
 if (-not [string]::IsNullOrWhiteSpace($BotToken) -and $BotToken -ne "ISI_TOKEN_BOT_TELEGRAM_ANDA") {
     $Esc = { param($s) "$s" -replace '&','&amp;' -replace '<','&lt;' -replace '>','&gt;' }
 
-    $IconStatus   = if ($Catatan.Count -eq 0) { "&#9989;" } else { "&#9888;&#65039;" }
-    $CleanBrand   = if ($BrandModel -match "System manufacturer|To Be Filled") { "PC Rakitan / OEM" } else { $BrandModel }
-    $CleanOffice  = ($VersiOfficeInfo -replace '\s+v[\d.]+$', '').Trim()
-    $CatatanList  = if ($Catatan.Count -eq 0) { "&#10004; Semua indikator prima." } else { ($Catatan | ForEach-Object { "&#9656; " + (& $Esc $_) }) -join "`n" }
+    $IconStatus  = if ($Catatan.Count -eq 0) { "&#9989;" } else { "&#9888;&#65039;" }
+    $CleanBrand  = if ($BrandModel -match "System manufacturer|To Be Filled") { "PC Rakitan / OEM" } else { $BrandModel }
+    $CatatanList = if ($Catatan.Count -eq 0) { "&#10004; Semua indikator prima." } else { ($Catatan | ForEach-Object { "&#9656; " + (& $Esc $_) }) -join "`n" }
+    $CleanLine   = if ($CleanNote) { "`n&#129529; <b>Clean:</b> $(& $Esc $CleanNote)" } else { "" }
 
     $Caption = "$IconStatus <b>LAPORAN AUDIT IT (v$AgentVer) &#8212; $(& $Esc $Divisi)</b>`n" +
                "&#9472;&#9472;&#9472;&#9472;&#9472;&#9472;&#9472;&#9472;&#9472;&#9472;&#9472;&#9472;&#9472;&#9472;&#9472;&#9472;&#9472;&#9472;&#9472;&#9472;`n" +
                "&#128100; <b>User:</b> $(& $Esc $NamaUser) (<code>$(& $Esc $Hostname)</code>)`n" +
                "&#127991; <b>Aset:</b> <code>$(& $Esc $KodeAset)</code> | $(& $Esc $CleanBrand)`n" +
-               "&#9201; <b>Hidup:</b> Sejak $LastBootStr ($($Uptime.Days)h $($Uptime.Hours)j) | <b>Mati Sblm:</b> $LastOffStr`n`n" +
+               "&#9201; <b>Aktif:</b> Sejak $LastBootStr ($($ActiveSpan.Days)h $($ActiveSpan.Hours)j) | <b>Mati Sblm:</b> $LastOffStr$CleanLine`n`n" +
                "<b>&#128202; KONDISI HARDWARE DAN SISTEM</b>`n" +
                "&#8226; <b>Storage:</b> Health <b>$MinDiskHealth%</b> | C: Free $DriveC_Summary`n" +
                "&#8226; <b>Suhu:</b> $(& $Esc $CpuTempText)`n" +
                "&#8226; <b>RAM:</b> $TotalRAM_GB GB (Terpakai $RAM_Usage_Pct%)`n" +
                "&#8226; <b>Baterai:</b> $(& $Esc $BatteryStatus)`n" +
-               "&#8226; <b>Sistem:</b> $(& $Esc $CleanOffice) | BitLocker: $BitLockerStatus`n" +
+               "&#8226; <b>Sistem:</b> $(& $Esc $VersiOfficeInfo) | BitLocker: $BitLockerStatus`n" +
                "&#8226; <b>Log 14h:</b> $(& $Esc $LogErrorSummary)`n`n" +
                "<b>&#128203; STATUS: $(& $Esc $StatusKelayakan)</b>`n" +
                "$CatatanList"
