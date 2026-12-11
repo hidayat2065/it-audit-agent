@@ -9,41 +9,38 @@ $Branch       = "main"
 $RawBaseUrl   = "https://raw.githubusercontent.com/$RepoOwner/$RepoName/$Branch"
 $ApiUrl       = "https://api.github.com/repos/$RepoOwner/$RepoName/contents?ref=$Branch"
 
-$LocalVer    = if (Test-Path $LocalVerFile) { (Get-Content $LocalVerFile -Raw).Trim() } else { "0.0" }
-$CacheBuster = Get-Date -Format "yyyyMMddHHmmss"
+$LocalVer    = if (Test-Path $LocalVerFile) { (Get-Content$LocalVerFile -Raw).Trim() } else { "0.0" }
+$CacheBuster = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()$NoCacheHdr  = @{ "User-Agent" = "IT-Audit-Agent"; "Cache-Control" = "no-cache, no-store"; "Pragma" = "no-cache" }
 
 try {
-    $RemoteVer = (Invoke-RestMethod -Uri "$RawBaseUrl/version.txt?t=$CacheBuster" -TimeoutSec 15).Trim()
+    $RemoteVer = (Invoke-RestMethod -Uri "$RawBaseUrl/version.txt?t=$CacheBuster" -Headers $NoCacheHdr -TimeoutSec 15).Trim()
 } catch {
     exit
 }
 
-if ($RemoteVer -match '^\d+(\.\d+)+$' -and $RemoteVer -ne $LocalVer) {
+if ($RemoteVer -match '^\d+(\.\d+)+$' -and $RemoteVer -ne$LocalVer) {
     try {
-        # Ambil daftar SEMUA file di repository GitHub secara otomatis
-        $Headers  = @{ "User-Agent" = "IT-Audit-Agent" }
-        $RepoTree = Invoke-RestMethod -Uri "$ApiUrl&t=$CacheBuster" -Headers $Headers -TimeoutSec 15
-        $AllSuccess = $true
+        $RepoTree = Invoke-RestMethod -Uri "$ApiUrl&t=$CacheBuster" -Headers $NoCacheHdr -TimeoutSec 15
+        $AllSuccess =$true
 
-        foreach ($item in $RepoTree) {
-            # Hanya unduh file (abaikan folder dan README.md / version.txt / config.json)
+        foreach ($item in$RepoTree) {
             if ($item.type -ne "file") { continue }
             if ($item.name -in @("README.md", "version.txt", "config.json")) { continue }
 
             $TmpFile  = "$BaseDir\$($item.name).tmp"
             $DestFile = "$BaseDir\$($item.name)"
-            & curl.exe -s -f -L "$($item.download_url)?t=$CacheBuster" -o $TmpFile
+            & curl.exe -s -f -L -H "Cache-Control: no-cache" "$($item.download_url)?t=$CacheBuster" -o $TmpFile
 
-            if ((Test-Path $TmpFile) -and ((Get-Item $TmpFile).Length -gt 50)) {
-                Move-Item -Path $TmpFile -Destination $DestFile -Force
+            if ((Test-Path $TmpFile) -and ((Get-Item$TmpFile).Length -gt 50)) {
+                Move-Item -Path $TmpFile -Destination$DestFile -Force
             } else {
-                if (Test-Path $TmpFile) { Remove-Item $TmpFile -Force }
-                $AllSuccess = $false
+                if (Test-Path $TmpFile) { Remove-Item$TmpFile -Force }
+                $AllSuccess =$false
             }
         }
 
         if ($AllSuccess) {
-            $RemoteVer | Out-File -FilePath $LocalVerFile -Encoding ASCII -Force
+            $RemoteVer \vert{} Out-File -FilePath$LocalVerFile -Encoding ASCII -Force
         }
     } catch {}
 }
