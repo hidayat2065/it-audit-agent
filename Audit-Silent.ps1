@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Silent Background IT Audit Agent v5.5 (High Accuracy + Manual Temp/Cache Clean + Base64 GitHub Sync)
+    Silent Background IT Audit Agent v6.0 (Full Hardware Specs: CPU, RAM DDR & Slots, All GPUs, SSD/HDD, Safe Clean)
 #>
 
 param(
@@ -77,7 +77,7 @@ $ChatID   = "$($Config.TelegramChatID)"
 
 $SafeUserName = $NamaUser -replace '[^a-zA-Z0-9_-]', '_'
 $Hostname     = $env:COMPUTERNAME
-$AgentVer     = if (Test-Path $LocalVerFile) { (Get-Content $LocalVerFile -Raw).Trim() } else { "5.5" }
+$AgentVer     = if (Test-Path $LocalVerFile) { (Get-Content $LocalVerFile -Raw).Trim() } else { "6.0" }
 
 # --- FUNGSI SAFE TEMP & CACHE CLEAN (HANYA JALAN SAAT PERINTAH /clean) ---
 function Invoke-SafeTempCacheClean {
@@ -100,7 +100,6 @@ function Invoke-SafeTempCacheClean {
         }
     }
 
-    # Bersihkan Cache Installer Windows Update yang sudah selesai
     $WuDownload = "C:\Windows\SoftwareDistribution\Download"
     if (Test-Path $WuDownload) {
         $wuSize = (Get-ChildItem $WuDownload -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
@@ -145,10 +144,11 @@ $UserRegRoot = if ($ActiveUserSID -and (Test-Path "Registry::HKEY_USERS\$ActiveU
     "HKCU:"
 }
 
-# --- 1. STORAGE ALA HDD SENTINEL (CRYSTALDISKINFO PORTABLE) ---
+# --- 1. STORAGE ALA HDD SENTINEL + DETEKSI SSD / NVMe / HDD ---
 $CdiExe = "$ToolsDir\CrystalDiskInfo\DiskInfo64.exe"
 $CdiTxt = "$ToolsDir\CrystalDiskInfo\DiskInfo.txt"
 $DiskSentinelList = @()
+$DiskTypesFound   = @()
 $MinDiskHealth = 100; $MinDiskPerf = 100; $MaxDiskTemp = 0; $HasBadDisk = $false
 
 if (Test-Path $CdiExe) {
@@ -164,9 +164,24 @@ if (Test-Path $CdiExe) {
             $ModelName = $Lines[0].Trim()
             $CapText = if ($block -match "Disk Size\s*:\s*([\d.]+\s*[GM]B)") { $matches[1] } else { "-" }
             $InterfaceText = if ($block -match "Interface\s*:\s*([^\r\n]+)") { $matches[1].Trim() } else { "-" }
-            $IsSSD = ($block -match "Rotation Rate\s*:\s*---- \(SSD\)") -or ($InterfaceText -match "NVM Express")
-            $RawHealth = if ($block -match "Health Status\s*:\s*([^\r\n]+)") { $matches[1].Trim() } else { "Unknown" }
-            $TempVal = if ($block -match "Temperature\s*:\s*(\d+)\s*C") { [int]$matches[1] } else { 0 }
+            $RotRateText   = if ($block -match "Rotation Rate\s*:\s*([^\r\n]+)") { $matches[1].Trim() } else { "" }
+
+            $IsNVMe = ($InterfaceText -match "NVM Express|NVMe")
+            $IsSSD  = $IsNVMe -or ($RotRateText -match "SSD") -or ($ModelName -match "SSD|NVMe")
+
+            $MediaLabel = if ($IsNVMe) {
+                "NVMe SSD"
+            } elseif ($IsSSD) {
+                "SATA SSD"
+            } elseif ($RotRateText -match "(\d+\s*RPM)") {
+                "HDD ($($matches[1]))"
+            } else {
+                "HDD"
+            }
+            $DiskTypesFound += if ($IsNVMe) { "NVMe SSD" } elseif ($IsSSD) { "SSD" } else { "HDD" }
+
+            $RawHealth  = if ($block -match "Health Status\s*:\s*([^\r\n]+)") { $matches[1].Trim() } else { "Unknown" }
+            $TempVal    = if ($block -match "Temperature\s*:\s*(\d+)\s*C") { [int]$matches[1] } else { 0 }
             $PowerHours = if ($block -match "Power On Hours\s*:\s*(\d+)") { [int]$matches[1] } else { 0 }
             $HostWrites = if ($block -match "Total Host Writes\s*:\s*([^\r\n]+)") { $matches[1].Trim() } else { "-" }
 
@@ -212,17 +227,21 @@ if (Test-Path $CdiExe) {
 
             $TempStr = if ($TempVal -gt 0) { "$($TempVal)C" } else { "-" }
             $WriteStr = if ($HostWrites -ne "-") { " | Total Write: $HostWrites" } else { "" }
-            $DiskSentinelList += "$ModelName [$CapText] | Perf: $PerfPct% | Health: $HealthPct% ($HealthLabel) | Suhu: $TempStr | Power On: $PowerTimeStr | Sisa Umur: $EstLifeStr$WriteStr"
+            $DiskSentinelList += "[$MediaLabel] $ModelName [$CapText] | Perf: $PerfPct% | Health: $HealthPct% ($HealthLabel) | Suhu: $TempStr | Power On: $PowerTimeStr | Sisa Umur: $EstLifeStr$WriteStr"
         }
         Remove-Item $CdiTxt -Force
     }
 }
 if ($DiskSentinelList.Count -eq 0) {
     foreach ($disk in (Get-PhysicalDisk)) {
-        $DiskSentinelList += "$($disk.FriendlyName) [$($disk.MediaType) $([math]::Round($disk.Size/1GB,0))GB] | Status: $($disk.HealthStatus)"
+        $bus = if ($disk.BusType -eq "NVMe") { "NVMe " } else { "" }
+        $mType = "$bus$($disk.MediaType)"
+        $DiskTypesFound += $mType
+        $DiskSentinelList += "[$mType] $($disk.FriendlyName) [$([math]::Round($disk.Size/1GB,0))GB] | Status: $($disk.HealthStatus)"
     }
 }
 $StorageSummary = $DiskSentinelList -join " ; "
+$StorageTypeTag = if ($DiskTypesFound.Count -gt 0) { ($DiskTypesFound | Select-Object -Unique) -join "+" } else { "Disk" }
 
 # --- 2. SUHU CPU / MOTHERBOARD / DISK FALLBACK ---
 $LhmDll = "$ToolsDir\LibreHardwareMonitor\LibreHardwareMonitorLib.dll"
@@ -274,16 +293,76 @@ if ($CpuTempText -eq "N/A") {
     }
 }
 
-# --- 3. HARDWARE, RAM, PARTISI, BATERAI, & AKURASI RIWAYAT HIDUP/MATI (FAST STARTUP AWARE) ---
-$cs   = Get-CimInstance Win32_ComputerSystem
-$bios = Get-CimInstance Win32_BIOS
-$os   = Get-CimInstance Win32_OperatingSystem
-$cpu  = Get-CimInstance Win32_Processor | Select-Object -First 1
-$gpu  = (Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join " + "
+# --- 3. HARDWARE LENGKAP: CPU SERI, SEMUA GPU, RAM DDR & SLOT, MOTHERBOARD, BATERAI ---
+$cs    = Get-CimInstance Win32_ComputerSystem
+$bios  = Get-CimInstance Win32_BIOS
+$board = Get-CimInstance Win32_BaseBoard
+$os    = Get-CimInstance Win32_OperatingSystem
+$cpu   = Get-CimInstance Win32_Processor | Select-Object -First 1
+$gpus  = Get-CimInstance Win32_VideoController
 
 $BrandModel   = "$($cs.Manufacturer) $($cs.Model)"
+$BoardInfo    = "$($board.Manufacturer) $($board.Product)".Trim()
 $SerialNumber = $bios.SerialNumber
 
+# Bersihkan nama CPU & tambah jumlah Core/Thread
+$CpuCleanName = ($cpu.Name -replace '\(R\)|\(TM\)|CPU\s*@.*|Processor|with Radeon Graphics', '').Trim() -replace '\s+', ' '
+$CpuSummary   = "$CpuCleanName ($($cpu.NumberOfCores)C/$($cpu.NumberOfLogicalProcessors)T)"
+
+# Deteksi semua GPU (Integrated + Dedicated) beserta VRAM jika ada
+$GpuList = @()
+foreach ($g in $gpus) {
+    $gName = ($g.Name -replace '\(R\)|\(TM\)', '').Trim()
+    if ($gName -and $gName -notmatch "Microsoft Basic Display") {
+        $vramGB = [math]::Round($g.AdapterRAM / 1GB, 0)
+        if ($vramGB -ge 2 -and $gName -match "NVIDIA|AMD Radeon RX|GTX|RTX|Quadro|Arc") {
+            $GpuList += "$gName ($($vramGB)GB)"
+        } else {
+            $GpuList += $gName
+        }
+    }
+}
+$GpuSummary = if ($GpuList.Count -gt 0) { ($GpuList | Select-Object -Unique) -join " + " } else { "Tidak Terdeteksi" }
+
+# Deteksi RAM DDR Type, Kecepatan MHz, dan Jumlah Slot Terpakai/Total
+$RamSticks     = Get-CimInstance Win32_PhysicalMemory
+$MemArray      = Get-CimInstance Win32_PhysicalMemoryArray | Select-Object -First 1
+$TotalSlots    = if ($MemArray.MemoryDevices -gt 0) { $MemArray.MemoryDevices } else { $RamSticks.Count }
+$UsedSlots     = ($RamSticks | Measure-Object).Count
+
+$TotalRAM_GB   = [math]::Round(($RamSticks | Measure-Object -Property Capacity -Sum).Sum / 1GB, 0)
+if ($TotalRAM_GB -eq 0) { $TotalRAM_GB = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1) }
+
+$FirstStick    = $RamSticks | Select-Object -First 1
+$MemCode       = if ($FirstStick.SMBIOSMemoryType -gt 0) { $FirstStick.SMBIOSMemoryType } else { $FirstStick.MemoryType }
+$AvgSpeed      = ($RamSticks | Measure-Object -Property Speed -Maximum).Maximum
+
+$DdrType = switch ($MemCode) {
+    20 { "DDR" }
+    21 { "DDR2" }
+    24 { "DDR3" }
+    26 { "DDR4" }
+    34 { "DDR5" }
+    35 { "LPDDR5" }
+    default {
+        if ($AvgSpeed -ge 4800) { "DDR5" }
+        elseif ($AvgSpeed -ge 2133) { "DDR4" }
+        elseif ($AvgSpeed -ge 800) { "DDR3" }
+        else { "DDR" }
+    }
+}
+
+$StickSizes    = ($RamSticks | ForEach-Object { "$([math]::Round($_.Capacity/1GB,0))GB" }) -join "+"
+$RamSlotDetail = ($RamSticks | ForEach-Object { "$([math]::Round($_.Capacity/1GB,0))GB $DdrType ($($_.Speed)MHz)" }) -join " + "
+$SpeedTag      = if ($AvgSpeed -gt 0) { " $($AvgSpeed)MHz" } else { "" }
+$SlotTag       = if ($TotalSlots -gt $UsedSlots) { "$UsedSlots/$TotalSlots Slot Kosong" } else { "$UsedSlots/$TotalSlots Slot" }
+
+$FreeRAM_GB    = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
+$UsableRAM_GB  = [math]::Round($cs.TotalPhysicalMemory / 1GB, 2)
+$RAM_Usage_Pct = [math]::Round((($UsableRAM_GB - $FreeRAM_GB) / $UsableRAM_GB) * 100, 1)
+$RamShortLine  = "$TotalRAM_GB GB $DdrType$SpeedTag [$StickSizes | $SlotTag] (Terpakai $RAM_Usage_Pct%)"
+
+# Waktu Hidup/Mati (Fast Startup Aware)
 $ColdBootTime = $os.LastBootUpTime
 $WakeEvent    = Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Power-Troubleshooter'; Id=1} -MaxEvents 1
 $ActiveStart  = $ColdBootTime
@@ -298,14 +377,6 @@ $LastOffStr   = if ($LastOffEvent) { $LastOffEvent.TimeCreated.ToString("dd/MM H
 
 $FullShutdownEvent = Get-WinEvent -FilterHashtable @{LogName='System'; Id=@(6006, 1074)} -MaxEvents 1
 $DaysSinceFullRestart = if ($FullShutdownEvent) { [math]::Floor(((Get-Date) - $FullShutdownEvent.TimeCreated).TotalDays) } else { [math]::Floor(((Get-Date) - $ColdBootTime).TotalDays) }
-
-$RamSticks     = Get-CimInstance Win32_PhysicalMemory
-$TotalRAM_GB   = [math]::Round(($RamSticks | Measure-Object -Property Capacity -Sum).Sum / 1GB, 0)
-if ($TotalRAM_GB -eq 0) { $TotalRAM_GB = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1) }
-$RamSlotDetail = ($RamSticks | ForEach-Object { "$([math]::Round($_.Capacity/1GB,0))GB ($($_.Speed)MHz)" }) -join " + "
-$FreeRAM_GB    = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
-$UsableRAM_GB  = [math]::Round($cs.TotalPhysicalMemory / 1GB, 2)
-$RAM_Usage_Pct = [math]::Round((($UsableRAM_GB - $FreeRAM_GB) / $UsableRAM_GB) * 100, 1)
 
 $AllDrives = Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3"
 $DriveDetails = @(); $DriveC_FreePct = 100; $DriveC_Summary = "N/A"
@@ -448,7 +519,7 @@ $EnabledStartupCount = $EnabledStartupList.Count
 $EnabledStartupNames = if ($EnabledStartupCount -gt 0) { $EnabledStartupList -join ", " } else { "Tidak ada" }
 $TopRamApps = (Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 5 | ForEach-Object { "$($_.ProcessName) ($([math]::Round($_.WorkingSet64/1MB,0))MB)" }) -join ", "
 
-# --- 5. LOG ERROR 14 HARI TERAKHIR (DIKELOMPOKKAN BIAR AKURAT) ---
+# --- 5. LOG ERROR 14 HARI TERAKHIR ---
 $StartDate      = (Get-Date).AddDays(-14)
 $CriticalEvents = @()
 
@@ -484,11 +555,11 @@ if ($AppErrCount -gt 0) {
 }
 $LogErrorSummary = if ($CriticalEvents.Count -gt 0) { $CriticalEvents -join " | " } else { "Aman (0 Critical Error)" }
 
-# --- 6. ANALISIS REKOMENDASI OTOMATIS (BITLOCKER HANYA INFO ON/OFF) ---
+# --- 6. ANALISIS REKOMENDASI OTOMATIS ---
 $Catatan = @()
-if ($TotalRAM_GB -lt 8) { $Catatan += "RAM < 8GB (Wajib Upgrade)" }
-elseif ($TotalRAM_GB -lt 16 -and ($Divisi -eq "Keuangan" -or $Divisi -eq "Media")) { $Catatan += "RAM $($TotalRAM_GB)GB kurang ideal untuk $Divisi" }
-if ($StorageSummary -match "HDD" -and $StorageSummary -notmatch "SSD|NVMe") { $Catatan += "OS masih di HDD" }
+if ($TotalRAM_GB -lt 8) { $Catatan += "RAM < 8GB (Wajib Upgrade $DdrType)" }
+elseif ($TotalRAM_GB -lt 16 -and ($Divisi -eq "Keuangan" -or $Divisi -eq "Media")) { $Catatan += "RAM $($TotalRAM_GB)GB $DdrType kurang ideal untuk $Divisi" }
+if ($StorageSummary -match "\[HDD" -and $StorageSummary -notmatch "SSD|NVMe") { $Catatan += "OS masih di HDD (Wajib Upgrade SSD)" }
 if ($DriveC_FreePct -lt 15) { $Catatan += "Sisa Drive C kritis ($DriveC_Summary)" }
 if ($HasBadDisk -or $MinDiskHealth -lt 40) { $Catatan += "Storage KRITIS (Health $MinDiskHealth%)" }
 elseif ($MinDiskHealth -lt 60) { $Catatan += "Storage USANG (Health $MinDiskHealth%)" }
@@ -521,13 +592,15 @@ $ReportObject = [PSCustomObject]@{
     Akun_Windows     = $TipeLoginWindows
     Versi_Office     = $VersiOfficeInfo
     Merk_Model       = $BrandModel
+    Motherboard      = $BoardInfo
     Serial_Number    = $SerialNumber
     OS_Lisensi       = "$($os.Caption) [Build $($os.BuildNumber)] - $LicenseStatus"
     Windows_Update   = $LastUpdateStr
-    Prosesor         = $cpu.Name.Trim()
-    GPU              = $gpu
+    Prosesor         = $CpuSummary
+    GPU_Terdeteksi   = $GpuSummary
     Suhu_CPU_GPU     = $CpuTempText
-    RAM_Detail       = "$TotalRAM_GB GB [$RamSlotDetail] (Terpakai: $RAM_Usage_Pct%)"
+    RAM_Detail       = "$TotalRAM_GB GB $DdrType [$RamSlotDetail | $SlotTag] (Terpakai: $RAM_Usage_Pct%)"
+    Tipe_Storage     = $StorageTypeTag
     Storage_Sentinel = $StorageSummary
     Partisi_Disk     = $AllDrivesSummary
     Clean_Result     = if ($CleanNote) { $CleanNote } else { "Tidak Dijalankan" }
@@ -552,7 +625,7 @@ if (-not [string]::IsNullOrWhiteSpace($BotToken) -and $BotToken -ne "ISI_TOKEN_B
     $Esc = { param($s) "$s" -replace '&','&amp;' -replace '<','&lt;' -replace '>','&gt;' }
 
     $IconStatus  = if ($Catatan.Count -eq 0) { "&#9989;" } else { "&#9888;&#65039;" }
-    $CleanBrand  = if ($BrandModel -match "System manufacturer|To Be Filled") { "PC Rakitan / OEM" } else { $BrandModel }
+    $CleanBrand  = if ($BrandModel -match "System manufacturer|To Be Filled") { "PC Rakitan ($BoardInfo)" } else { $BrandModel }
     $CatatanList = if ($Catatan.Count -eq 0) { "&#10004; Semua indikator prima." } else { ($Catatan | ForEach-Object { "&#9656; " + (& $Esc $_) }) -join "`n" }
     $CleanLine   = if ($CleanNote) { "`n&#129529; <b>Clean:</b> $(& $Esc $CleanNote)" } else { "" }
 
@@ -561,10 +634,12 @@ if (-not [string]::IsNullOrWhiteSpace($BotToken) -and $BotToken -ne "ISI_TOKEN_B
                "&#128100; <b>User:</b> $(& $Esc $NamaUser) (<code>$(& $Esc $Hostname)</code>)`n" +
                "&#127991; <b>Aset:</b> <code>$(& $Esc $KodeAset)</code> | $(& $Esc $CleanBrand)`n" +
                "&#9201; <b>Aktif:</b> Sejak $LastBootStr ($($ActiveSpan.Days)h $($ActiveSpan.Hours)j) | <b>Mati Sblm:</b> $LastOffStr$CleanLine`n`n" +
-               "<b>&#128202; KONDISI HARDWARE DAN SISTEM</b>`n" +
-               "&#8226; <b>Storage:</b> Health <b>$MinDiskHealth%</b> | C: Free $DriveC_Summary`n" +
+               "<b>&#128202; SPESIFIKASI &amp; KONDISI SISTEM</b>`n" +
+               "&#8226; <b>CPU:</b> $(& $Esc $CpuSummary)`n" +
+               "&#8226; <b>GPU:</b> $(& $Esc $GpuSummary)`n" +
+               "&#8226; <b>RAM:</b> $(& $Esc $RamShortLine)`n" +
+               "&#8226; <b>Storage:</b> [<b>$(& $Esc $StorageTypeTag)</b>] Health <b>$MinDiskHealth%</b> | C: Free $DriveC_Summary`n" +
                "&#8226; <b>Suhu:</b> $(& $Esc $CpuTempText)`n" +
-               "&#8226; <b>RAM:</b> $TotalRAM_GB GB (Terpakai $RAM_Usage_Pct%)`n" +
                "&#8226; <b>Baterai:</b> $(& $Esc $BatteryStatus)`n" +
                "&#8226; <b>Sistem:</b> $(& $Esc $VersiOfficeInfo) | BitLocker: $BitLockerStatus`n" +
                "&#8226; <b>Log 14h:</b> $(& $Esc $LogErrorSummary)`n`n" +
