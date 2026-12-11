@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Silent Background IT Audit Agent v5.1 (Full Verified + Auto-Sync GitHub + HTML Telegram)
+    Silent Background IT Audit Agent v5.2 (Full Verified + Anti-Cache Auto-Sync + HTML Telegram)
 #>
 
 param(
@@ -14,18 +14,24 @@ $BaseDir      = "C:\ProgramData\IT_Audit_Agent"
 $ToolsDir     = "$BaseDir\Tools"
 $ConfigFile   = "$BaseDir\config.json"
 $LocalVerFile = "$BaseDir\version.txt"
-$RepoUrl      = "https://raw.githubusercontent.com/hidayat2065/it-audit-agent/main"
+$RepoOwner    = "hidayat2065"
+$RepoName     = "it-audit-agent"
+$Branch       = "main"
+$RawBaseUrl   = "https://raw.githubusercontent.com/$RepoOwner/$RepoName/$Branch"
+$ApiUrl       = "https://api.github.com/repos/$RepoOwner/$RepoName/contents?ref=$Branch"
 
-# --- 0. AUTO-SYNC SEMUA FILE DARI GITHUB ---
+# --- 0. AUTO-SYNC SEMUA FILE DARI GITHUB (ANTI-CACHE) ---
 if (-not $SkipSync) {
-    $LocalVer = if (Test-Path $LocalVerFile) { (Get-Content $LocalVerFile -Raw).Trim() } else { "0.0" }
-    $CacheBuster = Get-Date -Format "yyyyMMddHHmmss"
+    $LocalVer    = if (Test-Path $LocalVerFile) { (Get-Content $LocalVerFile -Raw).Trim() } else { "0.0" }
+    $CacheBuster = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $NoCacheHdr  = @{ "User-Agent" = "IT-Audit-Agent"; "Cache-Control" = "no-cache, no-store"; "Pragma" = "no-cache" }
+
     try {
-        $RemoteVer = (Invoke-RestMethod -Uri "$RepoUrl/version.txt?t=$CacheBuster" -TimeoutSec 10).Trim()
+        $RemoteVer = (Invoke-RestMethod -Uri "$RawBaseUrl/version.txt?t=$CacheBuster" -Headers $NoCacheHdr -TimeoutSec 10).Trim()
         if ($RemoteVer -match '^\d+(\.\d+)+$' -and $RemoteVer -ne $LocalVer) {
-            $Headers  = @{ "User-Agent" = "IT-Audit-Agent" }
-            $RepoTree = Invoke-RestMethod -Uri "https://api.github.com/repos/hidayat2065/it-audit-agent/contents?ref=main&t=$CacheBuster" -Headers $Headers -TimeoutSec 15
+            $RepoTree     = Invoke-RestMethod -Uri "$ApiUrl&t=$CacheBuster" -Headers $NoCacheHdr -TimeoutSec 15
             $AuditUpdated = $false
+            $AllSuccess   = $true
 
             foreach ($item in $RepoTree) {
                 if ($item.type -ne "file") { continue }
@@ -33,17 +39,20 @@ if (-not $SkipSync) {
 
                 $TmpFile  = "$BaseDir\$($item.name).tmp"
                 $DestFile = "$BaseDir\$($item.name)"
-                & curl.exe -s -f -L "$($item.download_url)?t=$CacheBuster" -o $TmpFile
+                & curl.exe -s -f -L -H "Cache-Control: no-cache" "$($item.download_url)?t=$CacheBuster" -o $TmpFile
 
                 if ((Test-Path $TmpFile) -and ((Get-Item $TmpFile).Length -gt 50)) {
                     Move-Item -Path $TmpFile -Destination $DestFile -Force
                     if ($item.name -eq "Audit-Silent.ps1") { $AuditUpdated = $true }
                 } else {
                     if (Test-Path $TmpFile) { Remove-Item $TmpFile -Force }
+                    $AllSuccess = $false
                 }
             }
 
-            $RemoteVer | Out-File -FilePath $LocalVerFile -Encoding ASCII -Force
+            if ($AllSuccess) {
+                $RemoteVer | Out-File -FilePath $LocalVerFile -Encoding ASCII -Force
+            }
 
             if ($AuditUpdated) {
                 & powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$BaseDir\Audit-Silent.ps1" -SkipSync
@@ -64,7 +73,7 @@ $ChatID   = "$($Config.TelegramChatID)"
 
 $SafeUserName = $NamaUser -replace '[^a-zA-Z0-9_-]', '_'
 $Hostname = $env:COMPUTERNAME
-$AgentVer = if (Test-Path $LocalVerFile) { (Get-Content $LocalVerFile -Raw).Trim() } else { "5.1" }
+$AgentVer = if (Test-Path $LocalVerFile) { (Get-Content $LocalVerFile -Raw).Trim() } else { "5.2" }
 
 # --- DETEKSI SID USER YANG SEDANG LOGIN ---
 $ActiveUserSID = $null
@@ -446,7 +455,6 @@ $ReportTxtPath = "$OutDir\$($Divisi)_$($SafeUserName)_$($Hostname).txt"
 $ReportObject | Format-List | Out-File -FilePath $ReportTxtPath -Encoding UTF8
 "`n--- STARTUP AKTIF ($EnabledStartupCount) ---`n$EnabledStartupNames" | Out-File -FilePath $ReportTxtPath -Append -Encoding UTF8
 
-# Kirim Ringkasan + File Dokumen ke Telegram (Format HTML Rapi & Anti-Terpotong)
 if (-not [string]::IsNullOrWhiteSpace($BotToken) -and $BotToken -ne "ISI_TOKEN_BOT_TELEGRAM_ANDA") {
     $Esc = { param($s) "$s" -replace '&','&amp;' -replace '<','&lt;' -replace '>','&gt;' }
 
