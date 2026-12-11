@@ -19,7 +19,7 @@ $MyAsset  = $Config.KodeAset.ToLower()
 
 if ([string]::IsNullOrWhiteSpace($BotToken) -or $BotToken -eq "ISI_TOKEN_BOT_TELEGRAM_ANDA") { exit }
 
-$LastId = if (Test-Path $StateFile) { [int64](Get-Content $StateFile) } else { 0 }
+$LastId  = if (Test-Path $StateFile) { [int64](Get-Content $StateFile) } else { 0 }
 $Updates = Invoke-RestMethod -Uri "https://api.telegram.org/bot$BotToken/getUpdates?limit=20" -Method Get
 
 if ($Updates.ok -and $Updates.result.Count -gt 0) {
@@ -47,6 +47,13 @@ if ($Updates.ok -and $Updates.result.Count -gt 0) {
                 if ($target -eq "all" -or $target -eq $MyHost -or $target -eq $MyDiv -or $target -eq $MyAsset -or $MyUser -match [regex]::Escape($target)) {
                     Start-Sleep -Seconds (Get-Random -Minimum 1 -Maximum 15)
                     & "$BaseDir\Audit-Silent.ps1"
+                }
+            }
+            elseif ($text -match "^/clean\s+(.+)$") {
+                $target = $matches[1].Trim()
+                if ($target -eq "all" -or $target -eq $MyHost -or $target -eq $MyDiv -or $target -eq $MyAsset -or $MyUser -match [regex]::Escape($target)) {
+                    Start-Sleep -Seconds (Get-Random -Minimum 1 -Maximum 15)
+                    & "$BaseDir\Audit-Silent.ps1" -ForceClean
                 }
             }
         }
