@@ -5,14 +5,15 @@ $BaseDir   = "C:\ProgramData\IT_Audit_Agent"
 $Config    = Get-Content "$BaseDir\config.json" -Raw | ConvertFrom-Json
 $StateFile = "$BaseDir\last_update.txt"
 
-# Cegah eksekusi ganda secara bersamaan menggunakan Mutex
 $createdNew = $false
 $mutex = New-Object System.Threading.Mutex($true, "Global\ITAuditBotListenerMutex", [ref]$createdNew)
 if (-not $createdNew) { exit }
 
 try {
+    # Auto-check update tiap pergantian jam (menit 00-01) secara out-of-process
     if ((Get-Date).Minute -le 1 -and (Test-Path "$BaseDir\Updater-Silent.ps1")) {
-        & "$BaseDir\Updater-Silent.ps1"
+        Start-Sleep -Seconds (Get-Random -Minimum 1 -Maximum 25)
+        Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$BaseDir\Updater-Silent.ps1`"" -Wait -WindowStyle Hidden
     }
 
     $BotToken = $Config.TelegramBotToken
@@ -36,7 +37,6 @@ try {
             [System.IO.File]::WriteAllText($StateFile, "$uid", [System.Text.UTF8Encoding]::new($false))
             $LastId = $uid
 
-            # Abaikan pesan yang usianya lebih dari 180 detik (3 menit) agar PC baru tidak memproses command lama
             $msgAge = $NowUnix - [int64]$u.message.date
             if ($msgAge -gt 180) { continue }
 
@@ -46,22 +46,24 @@ try {
 
             if ($msgChatId -eq $ChatID) {
                 if ($text -eq "/update") {
-                    Start-Sleep -Seconds (Get-Random -Minimum 1 -Maximum 15)
-                    if (Test-Path "$BaseDir\Updater-Silent.ps1") { & "$BaseDir\Updater-Silent.ps1" }
-                    & "$BaseDir\Audit-Silent.ps1" -SkipSync
+                    Start-Sleep -Seconds (Get-Random -Minimum 1 -Maximum 30)
+                    if (Test-Path "$BaseDir\Updater-Silent.ps1") {
+                        Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$BaseDir\Updater-Silent.ps1`"" -Wait -WindowStyle Hidden
+                    }
+                    Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$BaseDir\Audit-Silent.ps1`" -SkipSync" -WindowStyle Hidden
                 }
                 elseif ($text -match "^/cek\s+(.+)$") {
                     $target = $matches[1].Trim()
                     if ($target -eq "all" -or $target -eq $MyHost -or $target -eq $MyDiv -or $target -eq $MyAsset -or $MyUser -match [regex]::Escape($target)) {
-                        Start-Sleep -Seconds (Get-Random -Minimum 1 -Maximum 15)
-                        & "$BaseDir\Audit-Silent.ps1"
+                        Start-Sleep -Seconds (Get-Random -Minimum 1 -Maximum 20)
+                        Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$BaseDir\Audit-Silent.ps1`"" -WindowStyle Hidden
                     }
                 }
                 elseif ($text -match "^/clean\s+(.+)$") {
                     $target = $matches[1].Trim()
                     if ($target -eq "all" -or $target -eq $MyHost -or $target -eq $MyDiv -or $target -eq $MyAsset -or $MyUser -match [regex]::Escape($target)) {
-                        Start-Sleep -Seconds (Get-Random -Minimum 1 -Maximum 15)
-                        & "$BaseDir\Audit-Silent.ps1" -ForceClean
+                        Start-Sleep -Seconds (Get-Random -Minimum 1 -Maximum 20)
+                        Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$BaseDir\Audit-Silent.ps1`" -ForceClean" -WindowStyle Hidden
                     }
                 }
             }
