@@ -5,7 +5,7 @@ $BaseDir   = "C:\ProgramData\IT_Audit_Agent"
 $Config    = Get-Content "$BaseDir\config.json" -Raw | ConvertFrom-Json
 $StateFile = "$BaseDir\last_update.txt"
 
-# Cek pembaruan kode dari GitHub otomatis setiap jam (menit ke-00 atau ke-01)
+# Cek pembaruan kode dari GitHub otomatis setiap pergantian jam (menit 00 atau 01)
 if ((Get-Date).Minute -le 1 -and (Test-Path "$BaseDir\Updater-Silent.ps1")) {
     & "$BaseDir\Updater-Silent.ps1"
 }
@@ -40,7 +40,7 @@ if ($Updates.ok -and $Updates.result.Count -gt 0) {
                 if (Test-Path "$BaseDir\Updater-Silent.ps1") {
                     & "$BaseDir\Updater-Silent.ps1"
                 }
-                & "$BaseDir\Audit-Silent.ps1"
+                & "$BaseDir\Audit-Silent.ps1" -SkipSync
             }
             elseif ($text -match "^/cek\s+(.+)$") {
                 $target = $matches[1].Trim()
