@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Silent Background IT Audit Agent v6.0 (Full Hardware Specs: CPU, RAM DDR & Slots, All GPUs, SSD/HDD, Safe Clean)
+    Silent Background IT Audit Agent v6.2 (Genuine Windows & Office Verification + Full Hardware Specs + Safe Clean)
 #>
 
 param(
@@ -16,54 +16,61 @@ $ToolsDir     = "$BaseDir\Tools"
 $ConfigFile   = "$BaseDir\config.json"
 $LocalVerFile = "$BaseDir\version.txt"
 $ApiUrl       = "https://api.github.com/repos/hidayat2065/it-audit-agent/contents?ref=main"
+$RawBaseUrl   = "https://raw.githubusercontent.com/hidayat2065/it-audit-agent/main"
 $Headers      = @{ "User-Agent" = "IT-Audit-Agent"; "Cache-Control" = "no-cache, no-store"; "Pragma" = "no-cache" }
 
 attrib -h -s "$BaseDir" 2>$null
 
-# --- 0. AUTO-SYNC SEMUA FILE DARI GITHUB (BASE64 API) ---
+# --- 0. AUTO-SYNC SEMUA FILE DARI GITHUB (RAW CDN + BASE64 API FALLBACK) ---
 if (-not $SkipSync) {
     $LocalVer    = if (Test-Path $LocalVerFile) { (Get-Content $LocalVerFile -Raw).Trim() } else { "0.0" }
     $CacheBuster = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $RemoteVer   = ""
 
     try {
-        $VerMeta   = Invoke-RestMethod -Uri "https://api.github.com/repos/hidayat2065/it-audit-agent/contents/version.txt?ref=main&t=$CacheBuster" -Headers $Headers -TimeoutSec 15
-        $RemoteVer = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String(($VerMeta.content -replace '\s',''))).Trim()
+        $RemoteVer = (Invoke-RestMethod -Uri "$RawBaseUrl/version.txt?cb=$CacheBuster" -Headers $Headers -TimeoutSec 15).Trim()
+    } catch {
+        try {
+            $VerMeta   = Invoke-RestMethod -Uri "https://api.github.com/repos/hidayat2065/it-audit-agent/contents/version.txt?ref=main&cb=$CacheBuster" -Headers $Headers -TimeoutSec 15
+            $RemoteVer = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String(($VerMeta.content -replace '\s',''))).Trim()
+        } catch {}
+    }
 
-        if ($RemoteVer -match '^\d+(\.\d+)+$' -and $RemoteVer -ne $LocalVer) {
-            $RepoTree     = Invoke-RestMethod -Uri "$ApiUrl&t=$CacheBuster" -Headers $Headers -TimeoutSec 15
-            $AuditUpdated = $false
-            $AllSuccess   = $true
+    if ($RemoteVer -match '^\d+(\.\d+)+$' -and $RemoteVer -ne $LocalVer) {
+        $TargetFiles  = @("Audit-Silent.ps1", "Bot-Listener.ps1", "Updater-Silent.ps1", "Install-Agent.bat")
+        $AuditUpdated = $false
+        $AllSuccess   = $true
 
-            foreach ($item in $RepoTree) {
-                if ($item.type -ne "file") { continue }
-                if ($item.name -in @("README.md", "version.txt", "config.json")) { continue }
-
+        foreach ($fileName in $TargetFiles) {
+            $rawText = ""
+            try {
+                $rawText = Invoke-RestMethod -Uri "$RawBaseUrl/$fileName?cb=$CacheBuster" -Headers $Headers -TimeoutSec 15
+            } catch {
                 try {
-                    $fileData = Invoke-RestMethod -Uri "$($item.url)&t=$CacheBuster" -Headers $Headers -TimeoutSec 15
+                    $fileData = Invoke-RestMethod -Uri "https://api.github.com/repos/hidayat2065/it-audit-agent/contents/$fileName?ref=main&cb=$CacheBuster" -Headers $Headers -TimeoutSec 15
                     $rawText  = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String(($fileData.content -replace '\s','')))
-                    if ($rawText.Length -gt 20) {
-                        [System.IO.File]::WriteAllText("$BaseDir\$($item.name)", $rawText, [System.Text.UTF8Encoding]::new($false))
-                        if ($item.name -eq "Audit-Silent.ps1") { $AuditUpdated = $true }
-                    } else {
-                        $AllSuccess = $false
-                    }
-                } catch {
-                    $AllSuccess = $false
-                }
+                } catch {}
             }
 
-            if ($AllSuccess) {
-                [System.IO.File]::WriteAllText($LocalVerFile, $RemoteVer, [System.Text.UTF8Encoding]::new($false))
-            }
-
-            if ($AuditUpdated) {
-                $argList = @("-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", "$BaseDir\Audit-Silent.ps1", "-SkipSync")
-                if ($ForceClean) { $argList += "-ForceClean" }
-                & powershell.exe @argList
-                exit
+            if ($rawText -and $rawText.Length -gt 20) {
+                [System.IO.File]::WriteAllText("$BaseDir\$fileName", "$rawText", [System.Text.UTF8Encoding]::new($false))
+                if ($fileName -eq "Audit-Silent.ps1") { $AuditUpdated = $true }
+            } else {
+                $AllSuccess = $false
             }
         }
-    } catch {}
+
+        if ($AllSuccess) {
+            [System.IO.File]::WriteAllText($LocalVerFile, $RemoteVer, [System.Text.UTF8Encoding]::new($false))
+        }
+
+        if ($AuditUpdated) {
+            $argList = @("-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", "$BaseDir\Audit-Silent.ps1", "-SkipSync")
+            if ($ForceClean) { $argList += "-ForceClean" }
+            & powershell.exe @argList
+            exit
+        }
+    }
 }
 
 if (-not (Test-Path $ConfigFile)) { exit }
@@ -77,7 +84,7 @@ $ChatID   = "$($Config.TelegramChatID)"
 
 $SafeUserName = $NamaUser -replace '[^a-zA-Z0-9_-]', '_'
 $Hostname     = $env:COMPUTERNAME
-$AgentVer     = if (Test-Path $LocalVerFile) { (Get-Content $LocalVerFile -Raw).Trim() } else { "6.0" }
+$AgentVer     = if (Test-Path $LocalVerFile) { (Get-Content $LocalVerFile -Raw).Trim() } else { "6.2" }
 
 # --- FUNGSI SAFE TEMP & CACHE CLEAN (HANYA JALAN SAAT PERINTAH /clean) ---
 function Invoke-SafeTempCacheClean {
@@ -305,11 +312,9 @@ $BrandModel   = "$($cs.Manufacturer) $($cs.Model)"
 $BoardInfo    = "$($board.Manufacturer) $($board.Product)".Trim()
 $SerialNumber = $bios.SerialNumber
 
-# Bersihkan nama CPU & tambah jumlah Core/Thread
 $CpuCleanName = ($cpu.Name -replace '\(R\)|\(TM\)|CPU\s*@.*|Processor|with Radeon Graphics', '').Trim() -replace '\s+', ' '
 $CpuSummary   = "$CpuCleanName ($($cpu.NumberOfCores)C/$($cpu.NumberOfLogicalProcessors)T)"
 
-# Deteksi semua GPU (Integrated + Dedicated) beserta VRAM jika ada
 $GpuList = @()
 foreach ($g in $gpus) {
     $gName = ($g.Name -replace '\(R\)|\(TM\)', '').Trim()
@@ -324,7 +329,6 @@ foreach ($g in $gpus) {
 }
 $GpuSummary = if ($GpuList.Count -gt 0) { ($GpuList | Select-Object -Unique) -join " + " } else { "Tidak Terdeteksi" }
 
-# Deteksi RAM DDR Type, Kecepatan MHz, dan Jumlah Slot Terpakai/Total
 $RamSticks     = Get-CimInstance Win32_PhysicalMemory
 $MemArray      = Get-CimInstance Win32_PhysicalMemoryArray | Select-Object -First 1
 $TotalSlots    = if ($MemArray.MemoryDevices -gt 0) { $MemArray.MemoryDevices } else { $RamSticks.Count }
@@ -362,7 +366,6 @@ $UsableRAM_GB  = [math]::Round($cs.TotalPhysicalMemory / 1GB, 2)
 $RAM_Usage_Pct = [math]::Round((($UsableRAM_GB - $FreeRAM_GB) / $UsableRAM_GB) * 100, 1)
 $RamShortLine  = "$TotalRAM_GB GB $DdrType$SpeedTag [$StickSizes | $SlotTag] (Terpakai $RAM_Usage_Pct%)"
 
-# Waktu Hidup/Mati (Fast Startup Aware)
 $ColdBootTime = $os.LastBootUpTime
 $WakeEvent    = Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Power-Troubleshooter'; Id=1} -MaxEvents 1
 $ActiveStart  = $ColdBootTime
@@ -422,7 +425,7 @@ if ($Battery) {
     $BatteryStatus = "Tidak Ada Baterai (PC Desktop)"
 }
 
-# --- 4. AKUN WINDOWS, VERSI OFFICE (RAPI), JARINGAN, KEAMANAN & UPDATE ---
+# --- 4. AKUN WINDOWS, VERIFIKASI KEASLIAN LISENSI WINDOWS & OFFICE (ASLI VS CRACK) ---
 $MsAccounts = @()
 $IdRegPath = "$UserRegRoot\Software\Microsoft\IdentityCRL\UserExtendedProperties"
 if (Test-Path $IdRegPath) {
@@ -466,6 +469,84 @@ if ($OfficeVersionList.Count -eq 0) {
 }
 $VersiOfficeInfo = if ($OfficeVersionList.Count -gt 0) { ($OfficeVersionList | Select-Object -Unique) -join " | " } else { "Tidak Terdeteksi" }
 
+# Cek Kunci OEM Tertanam di BIOS Motherboard (MSDM Table)
+$SlsService  = Get-CimInstance -ClassName SoftwareLicensingService | Select-Object -First 1
+$BiosOemKey  = if ($SlsService) { "$($SlsService.OA3xOriginalProductKey)".Trim() } else { "" }
+$HasBiosKey  = ($BiosOemKey.Length -ge 25)
+$BiosKeyTail = if ($HasBiosKey) { $BiosOemKey.Substring($BiosOemKey.Length - 5) } else { "" }
+
+# Cek Status & Channel Aktivasi Windows
+$WinSlp = Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' and PartialProductKey IS NOT NULL" | Select-Object -First 1
+$WinLicType   = "Belum Aktif"
+$IsCrackedWin = $false
+
+if ($WinSlp -and $WinSlp.LicenseStatus -eq 1) {
+    $desc      = "$($WinSlp.Description)"
+    $kmsHost   = "$($WinSlp.KeyManagementServiceName)"
+    $graceDays = [math]::Round($WinSlp.GracePeriodRemaining / 1440, 0)
+
+    if ($desc -match "OEM_DM|OEM_COA") {
+        $WinLicType = if ($HasBiosKey) { "Asli (OEM BIOS ...$BiosKeyTail)" } else { "Asli (OEM Bawaan)" }
+    } elseif ($desc -match "RETAIL") {
+        $WinLicType = if ($HasBiosKey) { "Asli (Retail + OEM BIOS ...$BiosKeyTail)" } else { "Asli (Retail / Digital)" }
+    } elseif ($desc -match "VOLUME_KMSCLIENT") {
+        $IsCrackedWin = $true
+        $biosHint     = if ($HasBiosKey) { " | Ada Key BIOS ...$BiosKeyTail" } else { "" }
+        $WinLicType   = if ($kmsHost) { "Crack/KMS ($kmsHost | Sisa $graceDays hr$biosHint)" } else { "Crack/KMS (Volume | Sisa $graceDays hr$biosHint)" }
+    } elseif ($desc -match "VOLUME_MAK") {
+        $WinLicType = "Volume MAK ($($WinSlp.PartialProductKey))"
+    } else {
+        $WinLicType = "Aktif ($($WinSlp.PartialProductKey))"
+    }
+}
+
+# Pindai Jejak Service / Scheduled Task / File Aktivator
+$CrackIndicators = @()
+$SuspectServices = Get-Service | Where-Object { $_.Name -match "KMS|AutoKMS|ServiceKMSELDI" -or $_.DisplayName -match "KMSpico|AutoKMS" }
+if ($SuspectServices) { $CrackIndicators += "Service KMS" }
+
+$SuspectTasks = Get-ScheduledTask | Where-Object { $_.TaskName -match "AutoKMS|KMSpico|R@1n" }
+if ($SuspectTasks) { $CrackIndicators += "Task KMS" }
+
+if ((Test-Path "C:\Windows\SECOH-QAD.exe") -or (Test-Path "C:\Windows\AutoKMS")) {
+    $CrackIndicators += "File Aktivator"
+}
+
+# Cek Status & Channel Aktivasi Office + Injeksi OHook
+$OfficeLicType   = "Tidak Terdeteksi"
+$IsCrackedOffice = $false
+$OffSlp = Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='0ff1ce15-a989-479d-af46-f275c6370663' and PartialProductKey IS NOT NULL" | Select-Object -First 1
+if ($OffSlp -and $OffSlp.LicenseStatus -eq 1) {
+    $offDesc = "$($OffSlp.Description)"
+    if ($offDesc -match "RETAIL|OEM") {
+        $OfficeLicType = "Asli (Retail/OEM)"
+    } elseif ($offDesc -match "VOLUME_KMSCLIENT") {
+        $IsCrackedOffice = $true
+        $OfficeLicType   = "Crack/KMS (Volume)"
+    } elseif ($offDesc -match "VOLUME_MAK") {
+        $OfficeLicType   = "Volume MAK"
+    } else {
+        $OfficeLicType   = "Aktif ($($OffSlp.PartialProductKey))"
+    }
+}
+
+$OhookPaths = @(
+    "C:\Program Files\Microsoft Office\root\vfs\System\sppc.dll",
+    "C:\Program Files (x86)\Microsoft Office\root\vfs\System\sppc.dll"
+)
+foreach ($p in $OhookPaths) {
+    if (Test-Path $p) {
+        $IsCrackedOffice = $true
+        $OfficeLicType   = "Crack (OHook Patch)"
+        $CrackIndicators += "OHook DLL"
+    }
+}
+
+if ($CrackIndicators.Count -gt 0 -and -not $IsCrackedWin -and -not $IsCrackedOffice) {
+    $IsCrackedWin = $true
+    $WinLicType  += " [Jejak: $($CrackIndicators -join ', ')]"
+}
+
 $NetAdapter = Get-NetAdapter | Where-Object { $_.Status -eq "Up" -and $_.InterfaceDescription -notmatch "Virtual|Loopback|Bluetooth|Tailscale" } | Select-Object -First 1
 $IPAddress  = (Get-NetIPAddress -InterfaceIndex $NetAdapter.ifIndex -AddressFamily IPv4).IPAddress
 $NetInfo    = if ($NetAdapter) { "$($NetAdapter.Name) ($($NetAdapter.LinkSpeed)) - IP: $IPAddress" } else { "Offline" }
@@ -473,8 +554,6 @@ $NetInfo    = if ($NetAdapter) { "$($NetAdapter.Name) ($($NetAdapter.LinkSpeed))
 $Tpm = Get-Tpm; $TpmStatus = if ($Tpm.TpmPresent -and $Tpm.TpmReady) { "Aktif" } else { "Off" }
 $BitLocker = Get-BitLockerVolume -MountPoint "C:"; $BitLockerStatus = if ($BitLocker -and $BitLocker.ProtectionStatus -eq "On") { "On" } else { "Off" }
 $AV = Get-CimInstance -Namespace "root\SecurityCenter2" -ClassName "AntiVirusProduct"; $AVStatus = if ($AV) { ($AV.displayName -join ", ") } else { "Tidak Terdeteksi" }
-$WinLicense = Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' and PartialProductKey IS NOT NULL"
-$LicenseStatus = if ($WinLicense.LicenseStatus -eq 1) { "Aktif" } else { "Belum Aktif" }
 
 $LastHotfix = Get-HotFix | Where-Object { $_.InstalledOn } | Sort-Object InstalledOn -Descending | Select-Object -First 1
 $DaysSinceUpdate = 999
@@ -570,7 +649,9 @@ if ($BatHealthPct -is [double]) {
     elseif ($BatHealthPct -lt 60) { $Catatan += "Baterai USANG ($BatHealthPct%)" }
 }
 if ($os.Caption -notmatch "Windows 11") { $Catatan += "Belum Windows 11" }
-if ($LicenseStatus -ne "Aktif") { $Catatan += "Lisensi Windows belum aktif" }
+if ($WinLicType -eq "Belum Aktif") { $Catatan += "Lisensi Windows belum aktif" }
+elseif ($IsCrackedWin) { $Catatan += "Lisensi Windows Crack/KMS ($WinLicType)" }
+if ($IsCrackedOffice) { $Catatan += "Lisensi Office Crack/Tidak Resmi ($OfficeLicType)" }
 if ($DaysSinceUpdate -gt 90) { $Catatan += "Windows lama tidak update ($DaysSinceUpdate hari)" }
 if ($DaysSinceFullRestart -ge 7) { $Catatan += "Belum full restart selama $DaysSinceFullRestart hari" }
 if ($EnabledStartupCount -gt 8) { $Catatan += "Startup aktif banyak ($EnabledStartupCount app)" }
@@ -590,11 +671,11 @@ $ReportObject = [PSCustomObject]@{
     Kode_Aset        = $KodeAset
     Hostname         = $Hostname
     Akun_Windows     = $TipeLoginWindows
-    Versi_Office     = $VersiOfficeInfo
     Merk_Model       = $BrandModel
     Motherboard      = $BoardInfo
     Serial_Number    = $SerialNumber
-    OS_Lisensi       = "$($os.Caption) [Build $($os.BuildNumber)] - $LicenseStatus"
+    OS_Lisensi       = "$($os.Caption) [Build $($os.BuildNumber)] - $WinLicType"
+    Office_Lisensi   = "$VersiOfficeInfo - $OfficeLicType"
     Windows_Update   = $LastUpdateStr
     Prosesor         = $CpuSummary
     GPU_Terdeteksi   = $GpuSummary
@@ -641,7 +722,7 @@ if (-not [string]::IsNullOrWhiteSpace($BotToken) -and $BotToken -ne "ISI_TOKEN_B
                "&#8226; <b>Storage:</b> [<b>$(& $Esc $StorageTypeTag)</b>] Health <b>$MinDiskHealth%</b> | C: Free $DriveC_Summary`n" +
                "&#8226; <b>Suhu:</b> $(& $Esc $CpuTempText)`n" +
                "&#8226; <b>Baterai:</b> $(& $Esc $BatteryStatus)`n" +
-               "&#8226; <b>Sistem:</b> $(& $Esc $VersiOfficeInfo) | BitLocker: $BitLockerStatus`n" +
+               "&#8226; <b>Lisensi:</b> Win: $(& $Esc $WinLicType) | $(& $Esc $VersiOfficeInfo) [$(& $Esc $OfficeLicType)] | BitLocker: $BitLockerStatus`n" +
                "&#8226; <b>Log 14h:</b> $(& $Esc $LogErrorSummary)`n`n" +
                "<b>&#128203; STATUS: $(& $Esc $StatusKelayakan)</b>`n" +
                "$CatatanList"
