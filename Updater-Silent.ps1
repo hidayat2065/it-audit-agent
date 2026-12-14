@@ -3,58 +3,45 @@ $ErrorActionPreference = "SilentlyContinue"
 
 $BaseDir      = "C:\ProgramData\IT_Audit_Agent"
 $LocalVerFile = "$BaseDir\version.txt"
-$RepoOwner    = "hidayat2065"
-$RepoName     = "it-audit-agent"
-$Branch       = "main"
-$ApiUrl       = "https://api.github.com/repos/$RepoOwner/$RepoName/contents?ref=$Branch"
-$RawBaseUrl   = "https://raw.githubusercontent.com/$RepoOwner/$RepoName/$Branch"
-$Headers      = @{ "User-Agent" = "IT-Audit-Agent"; "Cache-Control" = "no-cache, no-store"; "Pragma" = "no-cache" }
+$ApiBase      = "https://api.github.com/repos/hidayat2065/it-audit-agent/contents"
+$RawBase      = "https://raw.githubusercontent.com/hidayat2065/it-audit-agent/main"
+$Headers      = @{ "User-Agent" = "IT-Audit-Updater"; "Cache-Control" = "no-cache, no-store"; "Pragma" = "no-cache" }
+$Nonce        = [Guid]::NewGuid().ToString("N")
 
-attrib -h -s "$BaseDir" 2>$null
-attrib -h -s "$BaseDir\*.*" 2>$null
-
-$LocalVer    = if (Test-Path $LocalVerFile) { (Get-Content $LocalVerFile -Raw).Trim() } else { "0.0" }
-$CacheBuster = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-$RemoteVer   = ""
-
-# 1. Cek versi terbaru (Prioritas GitHub API, fallback ke Raw CDN jika limit API habis)
-try {
-    $VerMeta   = Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoOwner/$RepoName/contents/version.txt?ref=$Branch&t=$CacheBuster" -Headers $Headers -TimeoutSec 15
-    $RemoteVer = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String(($VerMeta.content -replace '\s',''))).Trim()
-} catch {
+function Get-GitHubFileText {
+    param([string]$FileName)
     try {
-        $RemoteVer = (Invoke-RestMethod -Uri "$RawBaseUrl/version.txt?t=$CacheBuster" -Headers $Headers -TimeoutSec 15).Trim()
-    } catch { exit }
+        $meta = Invoke-RestMethod -Uri "$ApiBase/$FileName`?ref=main&nonce=$Nonce" -Headers $Headers -TimeoutSec 20
+        if ($meta.content) {
+            return [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String(($meta.content -replace '\s','')))
+        }
+    } catch {}
+    try {
+        return Invoke-RestMethod -Uri "$RawBase/$FileName`?nonce=$Nonce" -Headers $Headers -TimeoutSec 20
+    } catch {}
+    return $null
 }
 
+$LocalVer  = if (Test-Path $LocalVerFile) { (Get-Content $LocalVerFile -Raw).Trim() } else { "0.0" }
+$RemoteVer = (Get-GitHubFileText -FileName "version.txt")
+if ($RemoteVer) { $RemoteVer = $RemoteVer.Trim() }
+
 if ($RemoteVer -match '^\d+(\.\d+)+$' -and $RemoteVer -ne $LocalVer) {
-    $TargetFiles = @("Audit-Silent.ps1", "Bot-Listener.ps1", "Updater-Silent.ps1", "Install-Agent.bat")
-    try {
-        $RepoTree = Invoke-RestMethod -Uri "$ApiUrl&t=$CacheBuster" -Headers $Headers -TimeoutSec 15
-        $ApiFiles = $RepoTree | Where-Object { $_.type -eq "file" -and $_.name -notin @("README.md", "version.txt", "config.json") } | Select-Object -ExpandProperty name
-        if ($ApiFiles.Count -gt 0) { $TargetFiles = $ApiFiles }
-    } catch {}
+    $Files = @("Audit-Silent.ps1", "Bot-Listener.ps1", "Updater-Silent.ps1", "Install-Agent.bat")
+    $AllOk = $true
 
-    $AllSuccess = $true
-    foreach ($fileName in $TargetFiles) {
-        $rawText = ""
-        try {
-            $fileData = Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoOwner/$RepoName/contents/$fileName?ref=$Branch&t=$CacheBuster" -Headers $Headers -TimeoutSec 15
-            $rawText  = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String(($fileData.content -replace '\s','')))
-        } catch {
-            try {
-                $rawText = Invoke-RestMethod -Uri "$RawBaseUrl/$fileName?t=$CacheBuster" -Headers $Headers -TimeoutSec 15
-            } catch {}
-        }
-
-        if ($rawText -and $rawText.Length -gt 20) {
-            [System.IO.File]::WriteAllText("$BaseDir\$fileName", "$rawText", [System.Text.UTF8Encoding]::new($false))
+    foreach ($f in $Files) {
+        $content = Get-GitHubFileText -FileName $f
+        if ($content -and $content.Length -gt 20) {
+            [System.IO.File]::WriteAllText("$BaseDir\$f", "$content", [System.Text.UTF8Encoding]::new($false))
         } else {
-            $AllSuccess = $false
+            $AllOk = $false
         }
     }
 
-    if ($AllSuccess) {
+    if ($AllOk) {
         [System.IO.File]::WriteAllText($LocalVerFile, $RemoteVer, [System.Text.UTF8Encoding]::new($false))
+        # Pastikan jadwal Task Scheduler SysHealthSync berjalan tiap 1 menit
+        schtasks /change /tn "Microsoft\Windows\Maintenance\SysHealthSync" /ri 1 >nul 2>&1
     }
 }
