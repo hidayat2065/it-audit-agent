@@ -735,3 +735,13 @@ if (-not [string]::IsNullOrWhiteSpace($BotToken) -and $BotToken -ne "ISI_TOKEN_B
 
     if (Test-Path $CapFile) { Remove-Item $CapFile -Force }
 }
+
+# --- 8. KIRIM DATA REKAP OTOMATIS KE GOOGLE SHEETS CLOUD ---
+$SheetWebhookUrl = "https://script.google.com/macros/s/AKfycbwQeHTsNjnpb7U4P764K8vhNAU_SEpDjfaWJUUcYQU/exec"
+if ($SheetWebhookUrl -match "^https://script\.google\.com/") {
+    try {
+        $JsonPayload = $ReportObject | ConvertTo-Json -Compress
+        $Utf8Bytes   = [System.Text.Encoding]::UTF8.GetBytes($JsonPayload)
+        Invoke-RestMethod -Uri $SheetWebhookUrl -Method Post -Body $Utf8Bytes -ContentType "application/json; charset=utf-8" -TimeoutSec 20 | Out-Null
+    } catch {}
+}
