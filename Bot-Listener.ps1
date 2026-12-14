@@ -1,3 +1,8 @@
+<#
+.SYNOPSIS
+    Telegram Remote Command Listener v6.5 (Anti-Collision Slot Delay + Force Sync /update)
+#>
+
 $ErrorActionPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -5,6 +10,7 @@ $BaseDir   = "C:\ProgramData\IT_Audit_Agent"
 $Config    = Get-Content "$BaseDir\config.json" -Raw | ConvertFrom-Json
 $StateFile = "$BaseDir\last_update.txt"
 
+# Cegah dua instance Bot-Listener berjalan bersamaan pada PC yang sama
 $createdNew = $false
 $mutex = New-Object System.Threading.Mutex($true, "Global\ITAuditBotListenerMutex", [ref]$createdNew)
 if (-not $createdNew) { exit }
@@ -23,7 +29,7 @@ try {
     }
     $SlotDelay = [math]::Min(45, $DivOffset + ($AssetNum * 2))
 
-    # Auto-check update tiap pergantian jam (menit 00)
+    # Auto-check pembaruan skrip tiap pergantian jam (menit ke-00)
     if ((Get-Date).Minute -eq 0 -and (Test-Path "$BaseDir\Updater-Silent.ps1")) {
         Start-Sleep -Seconds $SlotDelay
         Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$BaseDir\Updater-Silent.ps1`"" -Wait -WindowStyle Hidden
@@ -50,6 +56,7 @@ try {
             [System.IO.File]::WriteAllText($StateFile, "$uid", [System.Text.UTF8Encoding]::new($false))
             $LastId = $uid
 
+            # Abaikan pesan lama yang usianya lebih dari 3 menit (180 detik)
             $msgAge = $NowUnix - [int64]$u.message.date
             if ($msgAge -gt 180) { continue }
 
@@ -63,12 +70,12 @@ try {
                     if (Test-Path "$BaseDir\Updater-Silent.ps1") {
                         Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$BaseDir\Updater-Silent.ps1`"" -Wait -WindowStyle Hidden
                     }
-                    Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$BaseDir\Audit-Silent.ps1`" -SkipSync" -WindowStyle Hidden
+                    # Jalankan Audit-Silent tanpa -SkipSync sebagai verifikasi ganda agar pasti memakai versi terbaru
+                    Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$BaseDir\Audit-Silent.ps1`"" -WindowStyle Hidden
                 }
                 elseif ($text -match "^/cek\s+(.+)$") {
                     $target = $matches[1].Trim()
                     if ($target -eq "all" -or $target -eq $MyHost -or $target -eq $MyDiv -or $target -eq $MyAsset -or $MyUser -match [regex]::Escape($target)) {
-                        # Jika target spesifik 1 PC, langsung jalan tanpa tunggu slot antrean!
                         if ($target -ne "all" -and $target -ne $MyDiv) { Start-Sleep -Seconds 1 } else { Start-Sleep -Seconds $SlotDelay }
                         Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$BaseDir\Audit-Silent.ps1`"" -WindowStyle Hidden
                     }
